@@ -62,7 +62,7 @@ BEGIN
 
     SELECT string_agg(o.nombre, ', ') INTO v_faltan
     FROM (VALUES ('trg_criterion_grade_validar'), ('trg_evaluation_bitacora'),
-                 ('trg_evaluator_weight_suma')) AS o (nombre)
+                 ('trg_evaluator_weight_suma'), ('trg_moment_teacher_weight_suma')) AS o (nombre)
     WHERE NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgname = o.nombre);
     IF v_faltan IS NOT NULL THEN
         RAISE EXCEPTION 'Faltan disparadores en esta base: %.', v_faltan
@@ -81,7 +81,7 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM moment WHERE id = 1) THEN
         RAISE EXCEPTION 'No existe el momento con id 1 (el Momento 1 de 2026-2 que crea el esquema).';
     END IF;
-    RAISE NOTICE 'OK: los 3 procedimientos, los 3 disparadores y los datos de demostración están.';
+    RAISE NOTICE 'OK: los 3 procedimientos, los 4 disparadores y los datos de demostración están.';
 
     -- -------------------------------------------------------------------------
     RAISE NOTICE '==================================================================';
@@ -147,6 +147,11 @@ BEGIN
     WHERE m.id = v_momento GROUP BY m.teacher_weight;
     RAISE NOTICE 'Pesos actuales del momento %: suman % %%.', v_momento, v_suma;
 
+    -- El disparador revisa al confirmar (COMMIT) y esta demo termina en ROLLBACK:
+    -- se pone en modo inmediato para ver el rechazo en el momento del cambio.
+    SET CONSTRAINTS trg_evaluator_weight_suma, trg_moment_teacher_weight_suma IMMEDIATE;
+    RAISE NOTICE 'SET CONSTRAINTS ... IMMEDIATE: la suma se revisa en cada cambio, no al confirmar.';
+
     BEGIN
         UPDATE evaluator_weight ew SET weight = 50
         FROM evaluator_type et
@@ -156,6 +161,16 @@ BEGIN
         RAISE NOTICE 'Intento: subir el peso del Empresario de 25 a 50.';
         RAISE NOTICE 'RECHAZADO (esperado): %', SQLERRM;
     END;
+
+    BEGIN
+        UPDATE moment SET teacher_weight = 90 WHERE id = v_momento;
+        RAISE NOTICE 'ERROR DE LA DEMO: el peso del docente de 90 %% no debió pasar.';
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE 'Intento: subir el peso del docente de 60 a 90 (trg_moment_teacher_weight_suma).';
+        RAISE NOTICE 'RECHAZADO (esperado): %', SQLERRM;
+    END;
+
+    SET CONSTRAINTS trg_evaluator_weight_suma, trg_moment_teacher_weight_suma DEFERRED;
 
     -- -------------------------------------------------------------------------
     RAISE NOTICE '==================================================================';

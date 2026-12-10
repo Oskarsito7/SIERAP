@@ -65,9 +65,9 @@ BEGIN
     SELECT * INTO v_periodo_dest FROM academic_period WHERE code = p_periodo_destino;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'No existe el periodo académico %.', p_periodo_destino
-            USING HINT = 'Créelo primero, por ejemplo: INSERT INTO academic_period '
+            USING HINT = 'Créelo primero con sus fechas reales: INSERT INTO academic_period '
                       || '(code, start_date, end_date, upc_evaluation_deadline) VALUES ('''
-                      || p_periodo_destino || ''', DATE ''2027-02-01'', DATE ''2027-06-12'', DATE ''2027-06-05'');';
+                      || p_periodo_destino || ''', DATE ''AAAA-MM-DD'', DATE ''AAAA-MM-DD'', DATE ''AAAA-MM-DD'');';
     END IF;
 
     IF v_periodo_dest.id = v_origen.period_id THEN
@@ -174,6 +174,7 @@ DECLARE
     v_total_rap    INTEGER;
     v_grupos       INTEGER;
     v_incompletos  TEXT;
+    v_n_incomp     INTEGER;
 BEGIN
     -- FOR UPDATE: dos lanzamientos simultáneos del mismo momento quedan en fila.
     SELECT * INTO v_m FROM moment WHERE id = p_momento_id FOR UPDATE;
@@ -234,8 +235,8 @@ BEGIN
     END IF;
 
     SELECT count(*) INTO v_grupos FROM project_group WHERE moment_id = v_m.id;
-    SELECT string_agg(g.name || ' (' || coalesce(n.total, 0) || ')', ', ' ORDER BY g.name)
-    INTO v_incompletos
+    SELECT string_agg(g.name, ', ' ORDER BY g.name), count(*)
+    INTO v_incompletos, v_n_incomp
     FROM project_group g
     LEFT JOIN (SELECT project_group_id, count(*) AS total
                FROM project_group_member GROUP BY project_group_id) n
@@ -244,7 +245,9 @@ BEGIN
       AND coalesce(n.total, 0) < v_m.min_members;
 
     IF v_incompletos IS NOT NULL AND NOT coalesce(p_confirmar_bajo_min, FALSE) THEN
-        RAISE EXCEPTION 'Hay grupos por debajo del mínimo de % integrantes: %. Confirme para lanzar de todos modos.',
+        -- Mismo texto que MomentServiceImpl.launch.
+        RAISE EXCEPTION 'Hay % por debajo del mínimo de % integrantes (%). Confirme para lanzar de todos modos.',
+            CASE WHEN v_n_incomp = 1 THEN '1 grupo' ELSE v_n_incomp || ' grupos' END,
             v_m.min_members, v_incompletos
             USING HINT = 'CALL sp_lanzar_momento(' || v_m.id || ', TRUE);';
     END IF;

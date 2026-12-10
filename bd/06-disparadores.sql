@@ -12,6 +12,7 @@
 --   trg_criterion_grade_validar   rechaza calificaciones incoherentes
 --   trg_evaluation_bitacora       registra cada cambio de una evaluación
 --   trg_evaluator_weight_suma     impide que los pesos del momento pasen de 100 %
+--   trg_moment_teacher_weight_suma  lo mismo, cuando cambia el peso del docente
 -- =============================================================================
 
 
@@ -38,6 +39,9 @@ BEGIN
     SELECT criterion_id, name, score
     INTO v_nivel_criterio, v_nivel_nombre, v_nivel_puntaje
     FROM performance_level WHERE id = NEW.performance_level_id;
+    IF NOT FOUND THEN
+        RETURN NEW;   -- el nivel no existe: lo reporta la llave foránea fk_criterion_grade_level
+    END IF;
 
     IF v_nivel_criterio IS DISTINCT FROM NEW.criterion_id THEN
         RAISE EXCEPTION 'El nivel "%" (id %) no pertenece al criterio %, sino al criterio %.',
@@ -53,6 +57,9 @@ BEGIN
     FROM evaluation e
     JOIN project_group g ON g.id = e.project_group_id
     WHERE e.id = NEW.evaluation_id;
+    IF NOT FOUND THEN
+        RETURN NEW;   -- la evaluación no existe: lo reporta fk_criterion_grade_evaluation
+    END IF;
 
     IF v_momento_crit IS DISTINCT FROM v_momento_grupo THEN
         RAISE EXCEPTION 'El criterio % es del momento %, pero el grupo evaluado es del momento %.',
@@ -134,39 +141,76 @@ CREATE OR REPLACE TRIGGER trg_evaluation_bitacora
 
 
 -- -----------------------------------------------------------------------------
--- 3 · trg_evaluator_weight_suma  (BEFORE INSERT OR UPDATE ON evaluator_weight)
+-- 3 · trg_evaluator_weight_suma  (al confirmar: evaluator_weight y moment)
 -- -----------------------------------------------------------------------------
 -- El peso del docente más los pesos de los tipos de evaluador de un momento no
 -- pueden pasar de 100 %. Mientras el momento se configura pueden sumar menos
 -- (faltan tipos por agregar); que sumen exactamente 100 lo exige el lanzamiento
 -- (sp_lanzar_momento y Moment.launch()).
+--
+-- Son disparadores de restricción DIFERIDOS (DEFERRABLE INITIALLY DEFERRED): la
+-- suma se revisa al confirmar la transacción, con los valores finales, y no fila
+-- por fila. Así no rechazan un guardado válido a medio camino: la pantalla de
+-- pesos del admin (MomentServiceImpl.updateWeights) cambia el peso del docente y
+-- vuelve a crear las filas de evaluator_weight en la misma transacción, y
+-- Hibernate inserta las filas antes de actualizar el momento.
+--
+-- Hay dos disparadores con la misma función, porque el total cambia por dos
+-- caminos: las filas de evaluator_weight y la columna moment.teacher_weight.
+-- La función bloquea la fila del momento (FOR NO KEY UPDATE) antes de sumar: si dos
+-- transacciones cambian los pesos del mismo momento a la vez, la segunda espera
+-- a la primera y suma con sus filas ya confirmadas.
+--
+-- Para ver el rechazo en el momento exacto del cambio (como en la demo):
+--   SET CONSTRAINTS trg_evaluator_weight_suma IMMEDIATE;
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION fn_evaluator_weight_suma() RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 DECLARE
-    v_docente NUMERIC(5, 2);
-    v_otros   NUMERIC(7, 2);
-    v_total   NUMERIC(7, 2);
+    v_momento     BIGINT;
+    v_docente     NUMERIC(5, 2);
+    v_evaluadores NUMERIC(7, 2);
 BEGIN
-    SELECT teacher_weight INTO v_docente FROM moment WHERE id = NEW.moment_id;
-
-    -- Los demás pesos del momento, sin contar la fila que se está guardando.
-    SELECT COALESCE(sum(weight), 0) INTO v_otros
-    FROM evaluator_weight
-    WHERE moment_id = NEW.moment_id
-      AND id IS DISTINCT FROM NEW.id;
-
-    v_total := v_docente + v_otros + NEW.weight;
-    IF v_total > 100 THEN
-        RAISE EXCEPTION 'Los pesos del momento % sumarían % %% (docente % + evaluadores %): no pueden pasar de 100 %%.',
-            NEW.moment_id, v_total, v_docente, v_otros + NEW.weight;
+    -- IF y no CASE: PL/pgSQL compila las dos ramas de un CASE, y la fila de moment
+    -- no tiene columna moment_id.
+    IF TG_TABLE_NAME = 'moment' THEN
+        v_momento := NEW.id;
+    ELSE
+        v_momento := NEW.moment_id;
     END IF;
 
-    RETURN NEW;
+    -- FOR NO KEY UPDATE y no FOR UPDATE: cada INSERT en evaluator_weight ya tiene
+    -- un FOR KEY SHARE sobre el momento (lo toma la llave foránea); FOR UPDATE choca
+    -- con él y dos guardados simultáneos terminarían en deadlock. NO KEY UPDATE no
+    -- choca con ese bloqueo, pero sí pone en fila a la segunda transacción.
+    SELECT teacher_weight INTO v_docente FROM moment WHERE id = v_momento FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+        RETURN NULL;   -- el momento se borró en la misma transacción
+    END IF;
+
+    SELECT COALESCE(sum(weight), 0) INTO v_evaluadores
+    FROM evaluator_weight WHERE moment_id = v_momento;
+
+    IF v_docente + v_evaluadores > 100 THEN
+        RAISE EXCEPTION 'Los pesos del momento % suman % %% (docente % + evaluadores %): no pueden pasar de 100 %%.',
+            v_momento, v_docente + v_evaluadores, v_docente, v_evaluadores;
+    END IF;
+
+    RETURN NULL;   -- AFTER: el valor de retorno se ignora
 END;
 $$;
 
-CREATE OR REPLACE TRIGGER trg_evaluator_weight_suma
-    BEFORE INSERT OR UPDATE ON evaluator_weight
+-- CREATE OR REPLACE no admite disparadores de restricción: se borran y se
+-- vuelven a crear (borrar un disparador no toca ningún dato).
+DROP TRIGGER IF EXISTS trg_evaluator_weight_suma ON evaluator_weight;
+CREATE CONSTRAINT TRIGGER trg_evaluator_weight_suma
+    AFTER INSERT OR UPDATE ON evaluator_weight
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION fn_evaluator_weight_suma();
+
+DROP TRIGGER IF EXISTS trg_moment_teacher_weight_suma ON moment;
+CREATE CONSTRAINT TRIGGER trg_moment_teacher_weight_suma
+    AFTER UPDATE OF teacher_weight ON moment
+    DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION fn_evaluator_weight_suma();
