@@ -12,6 +12,9 @@ La fuente de verdad del esquema siguen siendo las migraciones de Flyway en
 | `01-schema.sql` | Todas las migraciones (V1..V11) concatenadas en orden. **Generado**, no editar a mano. |
 | `generate-schema.sh` | Regenera `01-schema.sql` desde las migraciones: `bash bd/generate-schema.sh`. |
 | `02-seed-dev.sql` | Datos de demostración: usuarios, grupos, entregas, evaluaciones y notas. Solo desarrollo. |
+| `05-procedimientos.sql` | Procedimientos `sp_copiar_momento`, `sp_lanzar_momento` y `sp_agregar_integrante`, con las mismas reglas que el backend. Va después de `02-seed-dev.sql`; se puede repetir sin perder datos. |
+| `06-disparadores.sql` | Disparadores `trg_criterion_grade_validar`, `trg_evaluation_bitacora` (llena la tabla `evaluation_log`, que crea este script) y `trg_evaluator_weight_suma`. Se puede repetir sin perder datos. |
+| `demo-1-veronica.sql` | Demostración de los procedimientos y disparadores, paso a paso con `NOTICE`. Corre dentro de `BEGIN … ROLLBACK`: no deja cambios. |
 | `03-documento-ieee.md` | Documento en formato IEEE sobre el diseño de la base de datos: modelo, integridad, tipos de datos, índices y validación. |
 | `../docs/database/test-data.sql` | Datos de prueba para la rúbrica de datos: al menos cinco filas en cada una de las 26 tablas, filas relacionadas con muchas y con ninguna. Alternativa a `02-seed-dev.sql`, sobre una base recién creada. |
 | `../docs/database/rejection-tests.sql` | Once sentencias que el servidor rechaza por CHECK, UNIQUE y FOREIGN KEY, y una cascada que se deshace con ROLLBACK. Requiere `test-data.sql`. |
